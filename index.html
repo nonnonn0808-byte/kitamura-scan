@@ -1,0 +1,588 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f151b">
+<meta name="robots" content="noindex">
+<title>値札カメラ判定</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@500;700;900&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+:root {
+  --bg: #0f151b; --surface: #18212a; --ink: #e6ecf1; --muted: #94a3b1; --line: #2a3642;
+  --accent: #4ea3f5; --accent-ink: #06121e;
+  --good: #4cd38d; --good-bg: #123323; --warn: #f0b14d; --warn-bg: #3a2a10;
+  --bad: #ff7a70; --bad-bg: #3d1816; --none-bg: #222c36;
+  --font-body: "Zen Kaku Gothic New", "Hiragino Sans", "Yu Gothic", system-ui, sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
+[hidden] { display: none !important; }
+.num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+header { position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--line);
+  padding: calc(env(safe-area-inset-top, 0px) + 8px) max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px)); }
+.hrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; max-width: 640px; margin: 0 auto; }
+h1 { font-size: 16px; font-weight: 900; margin: 0; }
+.cond { font-size: 11px; color: var(--muted); }
+.btn { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 8px; padding: 6px 10px; font: inherit; font-size: 13px; cursor: pointer; }
+.primary { border: 0; background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 700; padding: 10px 14px; border-radius: 10px; cursor: pointer; }
+main { max-width: 640px; margin: 0 auto; padding: 10px max(12px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 40px) max(12px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 12px; }
+.tabs { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--none-bg); border-radius: 10px; padding: 3px; gap: 3px; }
+.tabs button { border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 700; font-size: 14px; padding: 8px 4px; border-radius: 8px; cursor: pointer; }
+.tabs button[aria-selected="true"] { background: var(--surface); color: var(--ink); }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.stage { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 3 / 4; max-height: 62vh; width: 100%; }
+.stage video, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.stage .placeholder { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); text-align: center; padding: 16px; }
+.busy { position: absolute; left: 10px; top: 10px; background: rgba(0,0,0,.65); color: #fff; padding: 4px 10px; border-radius: 999px; font-size: 13px; }
+.controls { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
+.shoot { border: 0; background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 900; font-size: 18px; padding: 14px; border-radius: 12px; cursor: pointer; }
+.shoot:disabled { opacity: .5; }
+.auto { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.auto input { width: 20px; height: 20px; }
+.msg { font-size: 13px; color: var(--muted); min-height: 1.5em; }
+.msg.err { color: var(--bad); }
+
+.cards { display: flex; flex-direction: column; gap: 10px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-left: 6px solid var(--line); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; }
+.card.good { border-left-color: var(--good); } .card.warn { border-left-color: var(--warn); } .card.bad { border-left-color: var(--bad); }
+.ctop { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.cname { font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+.pill { flex: none; font-weight: 900; font-size: 13px; padding: 2px 10px; border-radius: 999px; white-space: nowrap; background: var(--none-bg); color: var(--muted); }
+.good .pill { background: var(--good-bg); color: var(--good); } .warn .pill { background: var(--warn-bg); color: var(--warn); } .bad .pill { background: var(--bad-bg); color: var(--bad); }
+.profit { font-size: 22px; font-weight: 700; }
+.good .profit { color: var(--good); } .warn .profit { color: var(--warn); } .bad .profit { color: var(--bad); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 0 12px; font-size: 13px; color: var(--muted); margin: 0; }
+.kv dd { margin: 0; color: var(--ink); text-align: right; }
+.match { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.empty { border: 1px dashed var(--line); border-radius: 12px; padding: 14px; color: var(--muted); font-size: 14px; }
+
+.search { width: 100%; font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.qrow { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 8px; }
+.rows { display: flex; flex-direction: column; gap: 8px; }
+.row { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.rname { font-weight: 700; overflow-wrap: anywhere; }
+.vlist { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 12px; font-size: 13px; align-items: baseline; }
+.vlist .lab { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.lim { font-weight: 700; color: var(--good); } .lim.warn { color: var(--warn); } .lim.neg { color: var(--bad); }
+.vhead { font-size: 11px; color: var(--muted); }
+.hint { font-size: 13px; color: var(--muted); margin: 0; }
+
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.panel h2 { margin: 0; font-size: 16px; }
+.field { display: grid; grid-template-columns: 1fr 130px; align-items: center; gap: 10px; font-size: 14px; }
+.field.wide { grid-template-columns: 1fr; }
+.field input, .field select { font: inherit; font-size: 16px; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); width: 100%; }
+.field input[type=number] { font-family: var(--font-num); text-align: right; }
+.field small { display: block; color: var(--muted); font-size: 12px; }
+.formula { font-size: 12px; color: var(--muted); background: var(--bg); border-radius: 8px; padding: 8px 10px; }
+.btnrow { display: flex; gap: 8px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<header>
+  <div class="hrow">
+    <div>
+      <h1>値札カメラ判定</h1>
+      <div class="cond" id="cond"></div>
+    </div>
+    <div class="cond num" id="cost"></div>
+  </div>
+</header>
+
+<main>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-cam" aria-selected="true" type="button">カメラ</button>
+    <button role="tab" id="tab-list" aria-selected="false" type="button">相場表</button>
+    <button role="tab" id="tab-set" aria-selected="false" type="button">設定</button>
+  </div>
+
+  <!-- camera -->
+  <section id="view-cam" style="display:flex;flex-direction:column;gap:10px">
+    <div class="stage" id="stage">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="frozen" hidden></canvas>
+      <div class="placeholder" id="ph">
+        <div>カメラ映像からそのまま判定します（シャッター音は出ません）</div>
+        <button class="primary" id="startCam" type="button">カメラを起動</button>
+      </div>
+      <div class="busy" id="busy" hidden>判定中…</div>
+    </div>
+    <div class="controls">
+      <button class="shoot" id="shoot" type="button" disabled>この画面を判定</button>
+      <label class="auto"><input type="checkbox" id="auto">自動<br>5秒毎</label>
+    </div>
+    <div class="msg" id="msg"></div>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <!-- price list search -->
+  <section id="view-list" hidden style="display:flex;flex-direction:column;gap:10px">
+    <div class="qrow">
+      <input class="search" id="q" type="search" placeholder="ミノルタ 85/1.4" autocomplete="off">
+      <input class="search num" id="qp" type="number" inputmode="numeric" placeholder="仕入値 円">
+    </div>
+    <p class="hint">仕入値を入れると利益と判定、空欄なら「この価格以下なら◎」の上限が出ます。</p>
+    <div class="rows" id="rows"></div>
+  </section>
+
+  <!-- settings -->
+  <section id="view-set" hidden style="display:flex;flex-direction:column;gap:12px">
+    <form class="panel" id="setForm">
+      <h2>判定条件</h2>
+      <label class="field">為替レート<input id="s-rate" type="number" inputmode="decimal" step="0.1"><small>円 / 1ドル</small></label>
+      <label class="field">eBay手数料<input id="s-fee" type="number" inputmode="decimal" step="0.1"><small>%</small></label>
+      <label class="field">送料・梱包費<input id="s-ship" type="number" inputmode="numeric" step="100"><small>円 / 1点</small></label>
+      <label class="field">利益ライン<input id="s-min" type="number" inputmode="numeric" step="100"><small>円以上で ◎</small></label>
+      <div class="formula">利益 ＝ 相場$ × レート × (1 − 手数料) − 送料 − 仕入値(税込)</div>
+      <button class="primary" type="submit">条件を保存</button>
+    </form>
+
+    <form class="panel" id="keyForm">
+      <h2>AIの設定</h2>
+      <label class="field wide">Claude APIキー<input id="s-key" type="password" autocomplete="off" placeholder="sk-ant-..."><small>このスマホの中にだけ保存されます。他人に見せないでください。</small></label>
+      <label class="field wide">モデル
+        <select id="s-model">
+          <option value="claude-opus-5-5">Claude Opus 5.5（高精度・標準）</option>
+          <option value="claude-sonnet-5-5">Claude Sonnet 5.5（約半額・やや速い）</option>
+          <option value="claude-haiku-5-5">Claude Haiku 5.5（最安・最速・精度は下がる）</option>
+        </select>
+      </label>
+      <button class="primary" type="submit">AI設定を保存</button>
+    </form>
+
+    <div class="panel">
+      <h2>相場表</h2>
+      <div class="hint" id="dataInfo"></div>
+      <label class="field wide">スプレッドシートの公開CSVのURL<input id="s-url" type="url" placeholder="https://docs.google.com/spreadsheets/d/e/.../pub?gid=...&output=csv"><small>「ウェブに公開」で作ったCSVのリンク。登録すると「更新」ボタン1つで最新の相場表を取り込めます。</small></label>
+      <div class="btnrow">
+        <button class="primary" id="loadUrl" type="button">URLから更新</button>
+        <label class="btn">CSVファイルを選ぶ<input id="csvFile" type="file" accept=".csv,text/csv" hidden></label>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>利用料の目安</h2>
+      <div class="hint" id="costInfo"></div>
+      <button class="btn" id="resetCost" type="button">集計をリセット</button>
+    </div>
+  </section>
+</main>
+
+<script type="module">
+import Anthropic from "https://esm.sh/@anthropic-ai/sdk@1.10.0";
+
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const DEFAULTS = { rate: 150, fee: 15, ship: 3000, min: 1000 };
+let S = Object.assign({}, DEFAULTS, store.get("settings", {}));
+let AI = Object.assign({ key: "", model: "claude-opus-5-5" }, store.get("ai", {}));
+let DATA = store.get("souba", []);
+let META = store.get("soubaMeta", { url: "", at: 0 });
+let COST = store.get("cost", { yen: 0, scans: 0 });
+let lastResults = [];
+
+// $ per million tokens: [input, output, cacheRead, cacheWrite5m]
+const PRICES = {
+  "claude-opus-5-5": [4, 20, 0.2, 5],
+  "claude-sonnet-5-5": [2, 10, 0.1, 2.5],
+  "claude-haiku-5-5": [0.1, 0.5, 0.01, 0.125]
+};
+
+const yen = (n) => (n < 0 ? "−" : "") + "¥" + Math.abs(Math.round(n)).toLocaleString("ja-JP");
+const signedYen = (n) => (n >= 0 ? "+" : "−") + "¥" + Math.abs(Math.round(n)).toLocaleString("ja-JP");
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const net = (usd) => usd * S.rate * (1 - S.fee / 100) - S.ship;
+const profitOf = (usd, buy) => net(usd) - buy;
+const limitOf = (usd) => Math.floor((net(usd) - S.min) / 100) * 100;
+function verdict(p, ng) {
+  if (ng) return { cls: "bad", text: "仕入不可 ✗" };
+  if (p >= S.min) return { cls: "good", text: "仕入可 ◎" };
+  if (p >= 0) return { cls: "warn", text: "微妙 △" };
+  return { cls: "bad", text: "仕入不可 ✗" };
+}
+function renderCond() {
+  $("cond").textContent = `$1=¥${S.rate} 手数料${S.fee}% 送料¥${Number(S.ship).toLocaleString()} ◎¥${Number(S.min).toLocaleString()}〜`;
+  $("cost").textContent = COST.scans ? `${COST.scans}回 約${Math.round(COST.yen)}円` : "";
+  $("costInfo").textContent = `これまで ${COST.scans} 回判定、API利用料は約 ${Math.round(COST.yen).toLocaleString()} 円（$1=${S.rate}円で換算した目安）。`;
+}
+
+// ---------- price list ----------
+function variants(raw) {
+  const out = [];
+  String(raw || "").split("\n").forEach((line) => {
+    const t = line.trim(); if (!t) return;
+    if (/^X(\s|$)/.test(t)) { out.push({ label: t.replace(/^X\s*/, "") || "仕入れ対象外", usd: null, ng: true }); return; }
+    const m = t.match(/(\d+(?:\.\d+)?)(?!.*\d)/);
+    if (!m) return;
+    const usd = parseFloat(m[1]);
+    if (!(usd >= 10)) return;
+    const label = (t.slice(0, m.index) + t.slice(m.index + m[1].length)).replace(/[\s\-?]+$/, "").trim();
+    out.push({ label: label || "標準", usd });
+  });
+  return out;
+}
+const nameOf = (r) => r[0] || r[1].replace(/\s-\S+/g, "").trim();
+
+function parseCSV(s) {
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) { if (c === '"') { if (s[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n") { row.push(f.replace(/\r$/, "")); rows.push(row); row = []; f = ""; }
+    else f += c;
+  }
+  if (f || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+function importCSV(text) {
+  const rows = parseCSV(text.replace(/^﻿/, ""));
+  const head = rows[0] || [];
+  const find = (...names) => head.findIndex((h) => names.includes(String(h).trim()));
+  const iName = find("条件名"), iKey = find("キーワード"), iUsd = find("＄", "$", "USD", "eBay相場");
+  if (iKey < 0 || iUsd < 0) throw new Error("「キーワード」と「＄」の列が見つかりません。相場表のシートを選んでください。");
+  const out = rows.slice(1).filter((r) => r[iUsd] && r[iUsd].trim() && r[iKey] && r[iKey].trim())
+    .map((r) => { const name = iName >= 0 ? (r[iName] || "").trim() : ""; const key = r[iKey].trim(); return [name === key ? "" : name, key, r[iUsd].trim()]; });
+  if (!out.length) throw new Error("相場の行が1件もありませんでした。");
+  DATA = out; store.set("souba", DATA);
+  META.at = Date.now(); store.set("soubaMeta", META);
+  renderDataInfo();
+  return out.length;
+}
+function renderDataInfo() {
+  $("dataInfo").textContent = DATA.length
+    ? `${DATA.length}件を読み込み済み（${new Date(META.at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`
+    : "まだ相場表がありません。下のどちらかの方法で読み込んでください。";
+}
+$("loadUrl").onclick = async () => {
+  const url = $("s-url").value.trim();
+  if (!/^https:\/\/docs\.google\.com\//.test(url)) { $("dataInfo").textContent = "GoogleスプレッドシートのURL（https://docs.google.com/…）を入れてください。"; return; }
+  META.url = url; store.set("soubaMeta", META);
+  $("dataInfo").textContent = "読み込み中…";
+  try {
+    const r = await fetch(url, { cache: "no-store" });
+    if (!r.ok) throw new Error("取得できませんでした（" + r.status + "）。公開設定とURLを確認してください。");
+    const n = importCSV(await r.text());
+    $("dataInfo").textContent = `${n}件を取り込みました。`;
+  } catch (e) { $("dataInfo").textContent = e.message || "取得できませんでした。"; }
+};
+$("csvFile").onchange = async (ev) => {
+  const f = ev.target.files && ev.target.files[0]; ev.target.value = "";
+  if (!f) return;
+  try { const n = importCSV(await f.text()); $("dataInfo").textContent = `${n}件を取り込みました。`; }
+  catch (e) { $("dataInfo").textContent = e.message; }
+};
+
+// ---------- search ----------
+const KANA = [
+  ["ミノルタ","minolta"],["キヤノン","canon"],["キャノン","canon"],["ニコン","nikon"],["ニッコール","nikon"],
+  ["ペンタックス","pentax"],["アサヒ","asahi"],["タクマー","takumar"],["オリンパス","olympus"],["ズイコー","zuiko"],
+  ["コンタックス","contax"],["ヤシカ","yashica"],["ライカ","leica"],["マミヤ","mamiya"],["ブロニカ","bronica"],
+  ["ハッセルブラッド","hasselblad"],["ハッセル","hasselblad"],["フジフイルム","fuji"],["フジフィルム","fuji"],["フジノン","fujinon"],["フジカ","fujica"],["フジ","fuji"],["富士","fuji"],
+  ["シグマ","sigma"],["タムロン","tamron"],["トキナー","tokina"],["リコー","ricoh"],["コニカ","konica"],
+  ["京セラ","kyocera"],["キョウセラ","kyocera"],["シュナイダー","schneider"],["ローデンシュトック","rodenstock"],
+  ["ツァイス","zeiss"],["ゾナー","sonnar"],["プラナー","planar"],["ディスタゴン","distagon"],["ソニー","sony"],
+  ["ズミルックス","summilux"],["ズミクロン","summicron"],["エルマリート","elmarit"],["セコニック","sekonic"]
+];
+function norm(s) {
+  let t = String(s || "").normalize("NFKC").toLowerCase();
+  KANA.forEach(([k, v]) => { t = t.split(k.toLowerCase()).join(" " + v + " "); });
+  return t.replace(/\bais\b/g, "ai-s").replace(/\bafs\b/g, "af-s").replace(/(\d)\s*mm/g, "$1")
+    .replace(/\b(ef|fd|af-s|af|ai-s|ai)(?=\d)/g, "$1 ")
+    .replace(/\bf\s*\/\s*(?=\d)/g, "").replace(/\bf(?=\d+\.\d)/g, "")
+    .replace(/[\/,]/g, " ").replace(/\s+/g, " ").trim();
+}
+function renderRows() {
+  const q = norm($("q").value);
+  const buy = parseFloat($("qp").value) || 0;
+  const box = $("rows"); box.replaceChildren();
+  if (!DATA.length) { box.append(el("div", "empty", "相場表が未登録です。「設定」タブで読み込んでください。")); return; }
+  const terms = q.split(/\s+/).filter(Boolean);
+  const hits = DATA.filter((r) => {
+    const hay = norm((r[0] + " " + r[1]).replace(/\s-\S+/g, ""));
+    const words = hay.split(" ");
+    const numHit = (t) => words.includes(t) || words.some((w) => w.split("-").includes(t));
+    return terms.every((t) => /^\d/.test(t) ? numHit(t) : /^f\d+$/.test(t) ? numHit(t) || numHit(t.slice(1)) : hay.includes(t));
+  }).slice(0, q ? 60 : 25);
+  if (!hits.length) { box.append(el("div", "empty", "該当なし。数字だけ（例: 50 1.4）でも探せます。")); return; }
+  hits.forEach((r) => {
+    const row = el("div", "row");
+    row.append(el("div", "rname", nameOf(r)));
+    const g = el("div", "vlist");
+    g.append(el("span", "vhead", "種類"), el("span", "vhead", "相場"), el("span", "vhead", buy > 0 ? "利益" : "上限"));
+    const vs = variants(r[2]);
+    if (!vs.length) g.append(el("span", "lab", "相場の数字なし"), el("span"), el("span"));
+    vs.forEach((v) => {
+      g.append(el("span", "lab", v.label));
+      if (v.ng) { g.append(el("span", "num", "—"), el("span", "lim neg", "対象外")); return; }
+      g.append(el("span", "num", "$" + v.usd));
+      if (buy > 0) { const p = profitOf(v.usd, buy); const vd = verdict(p, false); g.append(el("span", "lim num" + (vd.cls === "bad" ? " neg" : vd.cls === "warn" ? " warn" : ""), signedYen(p) + " " + vd.text.slice(-1))); return; }
+      const lim = limitOf(v.usd);
+      g.append(el("span", "lim num" + (lim <= 0 ? " neg" : ""), lim > 0 ? yen(lim) : "なし"));
+    });
+    row.append(g); box.append(row);
+  });
+}
+$("q").addEventListener("input", renderRows);
+$("qp").addEventListener("input", renderRows);
+
+// ---------- result cards + overlay ----------
+function evaluate(item) {
+  const row = item.row >= 0 && DATA[item.row] ? DATA[item.row] : null;
+  const vs = row ? variants(row[2]) : [];
+  const ng = !!row && vs.length > 0 && vs.every((v) => v.ng);
+  const usd = item.usd > 0 ? item.usd : null;
+  const buy = item.price_yen > 0 ? item.price_yen : 0;
+  let profit = null, v;
+  if (!row) v = { cls: "none", text: "相場表になし" };
+  else if (ng) v = { cls: "bad", text: "仕入不可 ✗" };
+  else if (usd != null && buy > 0) { profit = profitOf(usd, buy); v = verdict(profit, false); }
+  else v = { cls: "none", text: buy > 0 ? "種類を選択" : "値段を読めず" };
+  return { row, vs, usd, buy, profit, v };
+}
+function card(item, i) {
+  const r = evaluate(item);
+  const c = el("div", "card " + r.v.cls);
+  const top = el("div", "ctop");
+  top.append(el("div", "cname", (i + 1) + ". " + (item.name || "（商品名を読めず）")), el("span", "pill", r.v.text));
+  c.append(top);
+  if (r.profit != null) c.append(el("div", "profit num", "利益 " + signedYen(r.profit)));
+  const kv = el("dl", "kv");
+  const add = (k, v) => { kv.append(el("dt", "", k), el("dd", "num", v)); };
+  add("仕入値（税込）", r.buy ? yen(r.buy) : "—");
+  if (r.row && r.usd != null) { add("eBay相場", "$" + r.usd + (item.variant ? `（${item.variant}）` : "")); add("この価格以下なら◎", yen(limitOf(r.usd))); }
+  c.append(kv);
+  if (r.row) c.append(el("div", "match", "相場表: " + r.row[1] + (item.note ? " ／ " + item.note : "")));
+  else if (item.note) c.append(el("div", "match", item.note));
+  const opts = r.vs.filter((v) => !v.ng);
+  if (opts.length > 1) {
+    const chips = el("div", "chips");
+    opts.forEach((v) => {
+      const b = el("button", "chip", `${v.label} $${v.usd}`); b.type = "button";
+      b.setAttribute("aria-pressed", String(r.usd === v.usd && (item.variant || "") === v.label));
+      b.onclick = () => { lastResults[i] = { ...item, usd: v.usd, variant: v.label }; renderResults(); };
+      chips.append(b);
+    });
+    c.append(chips);
+  }
+  return c;
+}
+let frozenImage = null;
+function renderResults() {
+  const box = $("cards"); box.replaceChildren();
+  lastResults.forEach((it, i) => box.append(card(it, i)));
+  drawOverlay();
+}
+function drawOverlay() {
+  const cv = $("frozen");
+  if (!frozenImage) return;
+  const g = cv.getContext("2d");
+  g.drawImage(frozenImage, 0, 0, cv.width, cv.height);
+  const W = cv.width, H = cv.height, fs = Math.max(16, Math.round(W / 28));
+  const colors = { good: "#2f9bff", warn: "#f0b14d", bad: "#ff4b3e", none: "#9aa7b4" };
+  lastResults.forEach((it, i) => {
+    const b = Array.isArray(it.box) && it.box.length === 4 ? it.box : null;
+    if (!b || b.some((n) => typeof n !== "number")) return;
+    const [x0, y0, x1, y1] = b.map((n, k) => Math.max(0, Math.min(1, n)) * (k % 2 ? H : W));
+    const r = evaluate(it), col = colors[r.v.cls] || colors.none;
+    g.lineWidth = Math.max(3, W / 250); g.strokeStyle = col; g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    const l1 = `${i + 1}. ${it.name || ""}`.slice(0, 28);
+    const l2 = r.profit != null ? `利益 ${signedYen(r.profit)}  ${r.v.text}` : r.v.text;
+    g.font = `700 ${fs}px ${getComputedStyle(document.body).fontFamily}`;
+    const w = Math.max(g.measureText(l1).width, g.measureText(l2).width) + fs;
+    const bh = fs * 2.6, by = Math.max(0, y0 - bh);
+    g.fillStyle = "rgba(10,16,22,.85)"; g.fillRect(x0, by, w, bh);
+    g.strokeRect(x0, by, w, bh);
+    g.fillStyle = "#fff"; g.fillText(l1, x0 + fs / 2, by + fs * 1.1);
+    g.fillStyle = col; g.fillText(l2, x0 + fs / 2, by + fs * 2.3);
+  });
+}
+
+// ---------- camera ----------
+let stream = null;
+$("startCam").onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
+    $("video").srcObject = stream; await $("video").play();
+    $("ph").hidden = true; $("shoot").disabled = false;
+    setMsg("棚にスマホを向けて「この画面を判定」を押してください。値札3〜5枚が入る距離がおすすめです。");
+  } catch (e) {
+    setMsg("カメラを起動できませんでした。ブラウザのカメラ許可を確認してください。", true);
+  }
+};
+function setMsg(t, err) { $("msg").textContent = t; $("msg").className = "msg" + (err ? " err" : ""); }
+
+function grab() {
+  const v = $("video");
+  const scale = Math.min(1, 1568 / Math.max(v.videoWidth, v.videoHeight));
+  const cv = $("frozen");
+  cv.width = Math.round(v.videoWidth * scale); cv.height = Math.round(v.videoHeight * scale);
+  cv.getContext("2d").drawImage(v, 0, 0, cv.width, cv.height);
+  const img = document.createElement("canvas"); img.width = cv.width; img.height = cv.height;
+  img.getContext("2d").drawImage(cv, 0, 0);
+  frozenImage = img;
+  return cv.toDataURL("image/jpeg", 0.85).split(",")[1];
+}
+
+let running = false;
+$("shoot").onclick = () => scan();
+$("stage").addEventListener("click", (e) => {
+  // tap the frozen frame to go back to live view
+  if (!$("frozen").hidden && !running && e.target.id !== "startCam") { $("frozen").hidden = true; $("video").hidden = false; }
+});
+let autoTimer = null;
+$("auto").onchange = () => {
+  clearInterval(autoTimer);
+  if ($("auto").checked) autoTimer = setInterval(() => { if (!running && stream && document.visibilityState === "visible") scan(); }, 5000);
+};
+
+function buildSystem() {
+  const list = DATA.map((r, i) => `${i}\t${r[1]}${r[0] ? "（" + r[0] + "）" : ""}\t${r[2].replace(/\n/g, " / ")}`).join("\n");
+  return `あなたはカメラ店の中古品の値札を読み取り、相場表と照合する担当です。写真はカメラのキタムラ店頭の中古品の棚で、白いラベルの値札が並んでいます。
+
+値札の読み方:
+- 商品名は値札上部の小さな文字（例「ミノルタ ニューMD 50/1.7」「ペンタックス SMC 28/2.8」）。カタカナのメーカー名は英語に直して解釈する。
+- 仕入値は「税込」と書かれた大きい方の金額（円）。読めなければ 0。
+- 読み取れない・大きく切れている値札は省く。推測で埋めない。
+- box は値札の位置。画像の左上を(0,0)、右下を(1,1)とした [左, 上, 右, 下] の比率。
+
+相場表（列: 行番号 / 検索キーワード（括弧内は別名） / eBay落札相場USD）:
+- キーワード中の「-語」はその語を含まない商品という意味（例「Canon EF 14 2.8 -II」は II ではない初代）。
+- 相場欄は1行に複数の種類が「 / 」区切りで並ぶことがある（Box=箱付き、Case=ケース付き、マウント名、型式など）。値札から判断できる種類の金額を選ぶ。箱やケースの記載がなければ箱なし・ケースなし。判断できなければ低い方。
+- 相場が「X」の行は仕入れ対象外。usd は 0。
+- 型番・焦点距離・F値・世代が一致するときだけ照合する。一致する行がなければ row は -1、usd は 0。
+- name は値札の商品名を英語表記で短く。variant は選んだ種類名（なければ空文字）。note は照合の根拠や不確かな点を日本語で一言。
+
+${list}`;
+}
+const SCHEMA = {
+  type: "object",
+  properties: {
+    items: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          name: { type: "string" }, price_yen: { type: "integer" }, row: { type: "integer" },
+          usd: { type: "number" }, variant: { type: "string" }, note: { type: "string" },
+          box: { type: "array", items: { type: "number" } }
+        },
+        required: ["name", "price_yen", "row", "usd", "variant", "note", "box"],
+        additionalProperties: false
+      }
+    }
+  },
+  required: ["items"],
+  additionalProperties: false
+};
+
+function addCost(model, u) {
+  const p = PRICES[model] || PRICES["claude-opus-5-5"];
+  const usd = ((u.input_tokens || 0) * p[0] + (u.output_tokens || 0) * p[1] + (u.cache_read_input_tokens || 0) * p[2] + (u.cache_creation_input_tokens || 0) * p[3]) / 1e6;
+  const y = usd * S.rate;
+  COST.yen += y; COST.scans += 1; store.set("cost", COST); renderCond();
+  return y;
+}
+
+async function scan() {
+  if (running || !stream) return;
+  if (!AI.key) { setMsg("「設定」タブでAPIキーを登録してください。", true); return; }
+  if (!DATA.length) { setMsg("「設定」タブで相場表を読み込んでください。", true); return; }
+  running = true; $("shoot").disabled = true; $("busy").hidden = false;
+  const data = grab();
+  $("frozen").hidden = false; $("video").hidden = true;
+  setMsg("判定中…");
+  try {
+    const client = new Anthropic({ apiKey: AI.key, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 90000 });
+    // server-side refusal fallback exists for Opus/Sonnet, not Haiku
+    const fb = AI.model === "claude-haiku-5-5" ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
+    const resp = await client.beta.messages.create({
+      model: AI.model,
+      max_tokens: 8000,
+      ...fb,
+      output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
+      system: [{ type: "text", text: buildSystem(), cache_control: { type: "ephemeral" } }],
+      messages: [{ role: "user", content: [
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data } },
+        { type: "text", text: "この写真に写っている値札をすべて判定してください。" }
+      ] }]
+    });
+    const y = addCost(resp.model || AI.model, resp.usage || {});
+    if (resp.stop_reason === "refusal") { setMsg("この画像は判定できませんでした。撮り直してください。", true); return; }
+    const txt = resp.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+    let parsed;
+    try { parsed = JSON.parse(txt); } catch { setMsg("結果を読み取れませんでした。もう一度押してください。", true); return; }
+    lastResults = (parsed.items || []).map((x) => ({
+      name: String(x.name || ""), price_yen: Number(x.price_yen) || 0,
+      row: Number.isInteger(x.row) && DATA[x.row] ? x.row : -1,
+      usd: Number(x.usd) || 0, variant: String(x.variant || ""), note: String(x.note || ""), box: x.box
+    }));
+    lastResults.forEach((it) => {
+      if (it.row >= 0 && !(it.usd > 0)) {
+        const vs = variants(DATA[it.row][2]).filter((v) => !v.ng);
+        if (vs.length) { const lo = vs.reduce((a, b) => (b.usd < a.usd ? b : a)); it.usd = lo.usd; it.variant = lo.label; }
+      }
+    });
+    renderResults();
+    setMsg(lastResults.length
+      ? `${lastResults.length}件を判定（今回 約${y.toFixed(1)}円）。画面をタップするとカメラに戻ります。`
+      : "値札が見つかりませんでした。もう少し寄ってください。");
+  } catch (e) {
+    let m = "判定に失敗しました。電波を確認してもう一度押してください。";
+    if (e instanceof Anthropic.AuthenticationError) m = "APIキーが正しくありません。「設定」タブで確認してください。";
+    else if (e instanceof Anthropic.PermissionDeniedError) m = "このAPIキーではこのモデルを使えません。設定でモデルを変えてみてください。";
+    else if (e instanceof Anthropic.RateLimitError) m = "短時間に使いすぎました。少し待ってから押してください。";
+    else if (e instanceof Anthropic.BadRequestError) m = "リクエストが拒否されました：" + (e.message || "").slice(0, 120);
+    else if (e instanceof Anthropic.APIConnectionError) m = "通信できませんでした。電波の良い場所でもう一度押してください。";
+    setMsg(m, true);
+  } finally {
+    running = false; $("shoot").disabled = false; $("busy").hidden = true;
+  }
+}
+
+// ---------- tabs & settings ----------
+const views = { cam: $("view-cam"), list: $("view-list"), set: $("view-set") };
+function show(name) {
+  Object.entries(views).forEach(([k, v]) => { v.hidden = k !== name; $("tab-" + k).setAttribute("aria-selected", String(k === name)); });
+  if (name === "list") renderRows();
+}
+Object.keys(views).forEach((k) => ($("tab-" + k).onclick = () => show(k)));
+
+function fillSettings() {
+  $("s-rate").value = S.rate; $("s-fee").value = S.fee; $("s-ship").value = S.ship; $("s-min").value = S.min;
+  $("s-key").value = AI.key; $("s-model").value = AI.model; $("s-url").value = META.url || "";
+}
+$("setForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const num = (id, d) => { const v = parseFloat($(id).value); return isFinite(v) ? v : d; };
+  S = { rate: num("s-rate", S.rate), fee: num("s-fee", S.fee), ship: num("s-ship", S.ship), min: num("s-min", S.min) };
+  store.set("settings", S); renderCond(); if (lastResults.length) renderResults();
+  e.submitter && (e.submitter.textContent = "保存しました");
+});
+$("keyForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  AI = { key: $("s-key").value.trim(), model: $("s-model").value };
+  store.set("ai", AI);
+  e.submitter && (e.submitter.textContent = "保存しました");
+});
+$("resetCost").onclick = () => { COST = { yen: 0, scans: 0 }; store.set("cost", COST); renderCond(); };
+
+fillSettings(); renderCond(); renderDataInfo();
+if (!AI.key || !DATA.length) { show("set"); }
+// refresh the price list from the saved URL once per day
+if (META.url && Date.now() - (META.at || 0) > 864e5) $("loadUrl").click();
+</script>
+</body>
+</html>
