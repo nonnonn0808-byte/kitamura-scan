@@ -63,6 +63,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 999px; padding: 3px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.ebay { align-self: flex-start; margin-top: 4px; font-size: 13px; font-weight: 700; color: var(--accent); text-decoration: none; border: 1px solid var(--accent); border-radius: 8px; padding: 6px 12px; }
 .empty { border: 1px dashed var(--line); border-radius: 12px; padding: 14px; color: var(--muted); font-size: 14px; }
 
 .search { width: 100%; font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
@@ -242,6 +243,16 @@ function variants(raw) {
   return out;
 }
 const nameOf = (r) => r[0] || r[1].replace(/\s-\S+/g, "").trim();
+// the sheet's own eBay sold-listings URL when present, otherwise a sold search built from the keyword
+function ebayUrl(r) {
+  if (r[3] && /^https:\/\/(www\.)?ebay\.[a-z.]+\//.test(r[3])) return r[3];
+  return "https://www.ebay.com/sch/i.html?_nkw=" + encodeURIComponent(r[1]).replace(/%20/g, "+") + "&LH_Sold=1&LH_Complete=1&_sop=16";
+}
+function ebayLink(r) {
+  const a = el("a", "ebay", "eBayで落札相場を見る ↗");
+  a.href = ebayUrl(r); a.target = "_blank"; a.rel = "noopener noreferrer";
+  return a;
+}
 
 function parseCSV(s) {
   const rows = []; let row = [], f = "", q = false;
@@ -260,10 +271,16 @@ function importCSV(text) {
   const rows = parseCSV(text.replace(/^﻿/, ""));
   const head = rows[0] || [];
   const find = (...names) => head.findIndex((h) => names.includes(String(h).trim()));
-  const iName = find("条件名"), iKey = find("キーワード"), iUsd = find("＄", "$", "USD", "eBay相場");
+  const iName = find("条件名"), iKey = find("キーワード"), iUsd = find("＄", "$", "USD", "eBay相場"), iEbay = find("eBay");
   if (iKey < 0 || iUsd < 0) throw new Error("「キーワード」と「＄」の列が見つかりません。相場表のシートを選んでください。");
   const out = rows.slice(1).filter((r) => r[iUsd] && r[iUsd].trim() && r[iKey] && r[iKey].trim())
-    .map((r) => { const name = iName >= 0 ? (r[iName] || "").trim() : ""; const key = r[iKey].trim(); return [name === key ? "" : name, key, r[iUsd].trim()]; });
+    .map((r) => {
+      const name = iName >= 0 ? (r[iName] || "").trim() : ""; const key = r[iKey].trim();
+      const row = [name === key ? "" : name, key, r[iUsd].trim()];
+      const link = iEbay >= 0 ? (r[iEbay] || "").trim() : "";
+      if (link) row.push(link);
+      return row;
+    });
   if (!out.length) throw new Error("相場の行が1件もありませんでした。");
   DATA = out; store.set("souba", DATA);
   META.at = Date.now(); store.set("soubaMeta", META);
@@ -349,7 +366,7 @@ function renderRows() {
       const lim = limitOf(v.usd);
       g.append(el("span", "lim num" + (lim <= 0 ? " neg" : ""), lim > 0 ? yen(lim) : "なし"));
     });
-    row.append(g); box.append(row);
+    row.append(g, ebayLink(r)); box.append(row);
   });
 }
 $("q").addEventListener("input", renderRows);
@@ -381,8 +398,17 @@ function card(item, i) {
   add("仕入値（税込）", r.buy ? yen(r.buy) : "—");
   if (r.row && r.usd != null) { add("eBay相場", "$" + r.usd + (item.variant ? `（${item.variant}）` : "")); add("この価格以下なら◎", yen(limitOf(r.usd))); }
   c.append(kv);
-  if (r.row) c.append(el("div", "match", "相場表: " + r.row[1] + (item.note ? " ／ " + item.note : "")));
+  if (r.row) {
+    // the model's note sometimes already starts with "相場表: <keyword> ／"; don't repeat it
+    const note = item.note.replace(/^相場表[:：][^／]*／\s*/, "");
+    c.append(el("div", "match", "相場表: " + r.row[1] + (note ? " ／ " + note : "")));
+  }
   else if (item.note) c.append(el("div", "match", item.note));
+  if (r.row) c.append(ebayLink(r.row));
+  else if (item.name) {
+    // no price-list row: still let the user check eBay by the tag name
+    const a = ebayLink(["", item.name, ""]); a.textContent = "eBayで検索 ↗"; c.append(a);
+  }
   const opts = r.vs.filter((v) => !v.ng);
   if (opts.length > 1) {
     const chips = el("div", "chips");
