@@ -42,8 +42,9 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .controls { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
 .shoot { border: 0; background: var(--accent); color: var(--accent-ink); font: inherit; font-weight: 900; font-size: 18px; padding: 14px; border-radius: 12px; cursor: pointer; }
 .shoot:disabled { opacity: .5; }
-.auto { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
-.auto input { width: 20px; height: 20px; }
+.vbtn { border: 2px solid var(--accent); background: var(--surface); color: var(--accent); font: inherit; font-weight: 900; font-size: 15px; padding: 12px 14px; border-radius: 12px; cursor: pointer; white-space: nowrap; }
+.vbtn[aria-pressed="true"] { background: var(--bad); border-color: var(--bad); color: #fff; }
+.vbtn:disabled { opacity: .5; }
 .msg { font-size: 13px; color: var(--muted); min-height: 1.5em; }
 .msg.err { color: var(--bad); }
 
@@ -117,7 +118,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
     </div>
     <div class="controls">
       <button class="shoot" id="shoot" type="button" disabled>この画面を判定</button>
-      <label class="auto"><input type="checkbox" id="auto">自動<br>5秒毎</label>
+      <button class="vbtn" id="videoBtn" type="button" aria-pressed="false" disabled>▶ 動画</button>
     </div>
     <div class="msg" id="msg"></div>
     <div class="cards" id="cards"></div>
@@ -155,6 +156,14 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
           <option value="claude-haiku-5-5">Claude Haiku 5.5（最安・最速・精度は下がる）</option>
         </select>
       </label>
+      <label class="field wide">動画モードのモデル
+        <select id="s-vmodel">
+          <option value="claude-sonnet-5-5">Claude Sonnet 5.5（おすすめ・1回 約2円）</option>
+          <option value="claude-haiku-5-5">Claude Haiku 5.5（最安・1回 約0.1円）</option>
+          <option value="claude-opus-5-5">Claude Opus 5.5（高精度・1回 約4円）</option>
+        </select>
+        <small>動画モードは判定を何度もくり返すので、安いモデルがおすすめです。3分で自動停止します。</small>
+      </label>
       <button class="primary" type="submit">AI設定を保存</button>
     </form>
 
@@ -186,7 +195,7 @@ const store = {
 };
 const DEFAULTS = { rate: 150, fee: 15, ship: 3000, min: 1000 };
 let S = Object.assign({}, DEFAULTS, store.get("settings", {}));
-let AI = Object.assign({ key: "", model: "claude-opus-5-5" }, store.get("ai", {}));
+let AI = Object.assign({ key: "", model: "claude-opus-5-5", videoModel: "claude-sonnet-5-5" }, store.get("ai", {}));
 let DATA = store.get("souba", []);
 let META = store.get("soubaMeta", { url: "", at: 0 });
 let COST = store.get("cost", { yen: 0, scans: 0 });
@@ -424,7 +433,7 @@ $("startCam").onclick = async () => {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1440 } }, audio: false });
     $("video").srcObject = stream; await $("video").play();
-    $("ph").hidden = true; $("shoot").disabled = false;
+    $("ph").hidden = true; $("shoot").disabled = false; $("videoBtn").disabled = false;
     setMsg("棚にスマホを向けて「この画面を判定」を押してください。値札3〜5枚が入る距離がおすすめです。");
   } catch (e) {
     setMsg("カメラを起動できませんでした。ブラウザのカメラ許可を確認してください。", true);
@@ -432,15 +441,17 @@ $("startCam").onclick = async () => {
 };
 function setMsg(t, err) { $("msg").textContent = t; $("msg").className = "msg" + (err ? " err" : ""); }
 
-function grab() {
+function grab(freeze) {
   const v = $("video");
   const scale = Math.min(1, 1568 / Math.max(v.videoWidth, v.videoHeight));
-  const cv = $("frozen");
+  const cv = freeze ? $("frozen") : (grab.cv || (grab.cv = document.createElement("canvas")));
   cv.width = Math.round(v.videoWidth * scale); cv.height = Math.round(v.videoHeight * scale);
   cv.getContext("2d").drawImage(v, 0, 0, cv.width, cv.height);
-  const img = document.createElement("canvas"); img.width = cv.width; img.height = cv.height;
-  img.getContext("2d").drawImage(cv, 0, 0);
-  frozenImage = img;
+  if (freeze) {
+    const img = document.createElement("canvas"); img.width = cv.width; img.height = cv.height;
+    img.getContext("2d").drawImage(cv, 0, 0);
+    frozenImage = img;
+  }
   return cv.toDataURL("image/jpeg", 0.85).split(",")[1];
 }
 
@@ -450,12 +461,6 @@ $("stage").addEventListener("click", (e) => {
   // tap the frozen frame to go back to live view
   if (!$("frozen").hidden && !running && e.target.id !== "startCam") { $("frozen").hidden = true; $("video").hidden = false; }
 });
-let autoTimer = null;
-$("auto").onchange = () => {
-  clearInterval(autoTimer);
-  if ($("auto").checked) autoTimer = setInterval(() => { if (!running && stream && document.visibilityState === "visible") scan(); }, 5000);
-};
-
 function buildSystem() {
   const list = DATA.map((r, i) => `${i}\t${r[1]}${r[0] ? "（" + r[0] + "）" : ""}\t${r[2].replace(/\n/g, " / ")}`).join("\n");
   return `あなたはカメラ店の中古品の値札を読み取り、相場表と照合する担当です。写真はカメラのキタムラ店頭の中古品の棚で、白いラベルの値札が並んでいます。
@@ -553,70 +558,135 @@ function completedItems(s) {
   return out;
 }
 
+// one streamed request; onItem fires for each tag as soon as it is complete
+async function askClaude(data, model, onItem) {
+  const client = new Anthropic({ apiKey: AI.key, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 90000 });
+  // server-side refusal fallback exists for Opus/Sonnet, not Haiku
+  const fb = model === "claude-haiku-5-5" ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
+  let txt = "", shown = 0;
+  const ms = client.beta.messages.stream({
+    model,
+    max_tokens: 8000,
+    ...fb,
+    output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
+    // 1h cache: the price list stays warm between shelves during a store visit
+    system: [{ type: "text", text: buildSystem(), cache_control: { type: "ephemeral", ttl: "1h" } }],
+    messages: [{ role: "user", content: [
+      { type: "image", source: { type: "base64", media_type: "image/jpeg", data } },
+      { type: "text", text: "この写真に写っている値札をすべて判定してください。" }
+    ] }]
+  });
+  ms.on("text", (d) => {
+    txt += d;
+    const objs = completedItems(txt);
+    while (shown < objs.length) onItem(toItem(objs[shown++]));
+  });
+  const resp = await ms.finalMessage();
+  const y = addCost(resp.model || model, resp.usage || {});
+  if (resp.stop_reason === "refusal") return { y, refused: true, items: [] };
+  const full = resp.content.filter((b) => b.type === "text").map((b) => b.text).join("");
+  let items = null;
+  try { items = (JSON.parse(full).items || []).map(toItem); } catch { /* keep what streamed */ }
+  return { y, items };
+}
+function errText(e) {
+  if (e instanceof Anthropic.AuthenticationError) return "APIキーが正しくありません。「設定」タブで確認してください。";
+  if (e instanceof Anthropic.PermissionDeniedError) return "このAPIキーではこのモデルを使えません。設定でモデルを変えてみてください。";
+  if (e instanceof Anthropic.RateLimitError) return "短時間に使いすぎました。少し待ってから押してください。";
+  if (e instanceof Anthropic.BadRequestError) return "リクエストが拒否されました：" + (e.message || "").slice(0, 120);
+  if (e instanceof Anthropic.APIConnectionError) return "通信できませんでした。電波の良い場所でもう一度押してください。";
+  return "判定に失敗しました。電波を確認してもう一度押してください。";
+}
+function readyToScan() {
+  if (!AI.key) { setMsg("「設定」タブでAPIキーを登録してください。", true); return false; }
+  if (!DATA.length) { setMsg("「設定」タブで相場表を読み込んでください。", true); return false; }
+  return true;
+}
+
 async function scan() {
-  if (running || !stream) return;
+  if (running || videoOn || !stream) return;
   await refreshIfStale(5 * 60e3);
-  if (!AI.key) { setMsg("「設定」タブでAPIキーを登録してください。", true); return; }
-  if (!DATA.length) { setMsg("「設定」タブで相場表を読み込んでください。", true); return; }
-  running = true; $("shoot").disabled = true; $("busy").hidden = false;
-  const data = grab();
+  if (!readyToScan()) return;
+  running = true; $("shoot").disabled = true; $("videoBtn").disabled = true; $("busy").hidden = false; $("busy").textContent = "判定中…";
+  const data = grab(true);
   $("frozen").hidden = false; $("video").hidden = true;
   setMsg("判定中…");
+  lastResults = []; renderResults();
   try {
-    const client = new Anthropic({ apiKey: AI.key, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 90000 });
-    // server-side refusal fallback exists for Opus/Sonnet, not Haiku
-    const fb = AI.model === "claude-haiku-5-5" ? {} : { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" };
-    lastResults = []; renderResults();
-    let txt = "", shown = 0;
-    const stream = client.beta.messages.stream({
-      model: AI.model,
-      max_tokens: 8000,
-      ...fb,
-      output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA } },
-      // 1h cache: the price list stays warm between shelves during a store visit
-      system: [{ type: "text", text: buildSystem(), cache_control: { type: "ephemeral", ttl: "1h" } }],
-      messages: [{ role: "user", content: [
-        { type: "image", source: { type: "base64", media_type: "image/jpeg", data } },
-        { type: "text", text: "この写真に写っている値札をすべて判定してください。" }
-      ] }]
-    });
-    // show each tag's card as soon as its JSON object is complete
-    stream.on("text", (d) => {
-      txt += d;
-      const objs = completedItems(txt);
-      if (objs.length > shown) {
-        objs.slice(shown).forEach((x) => lastResults.push(toItem(x)));
-        shown = objs.length; renderResults();
-        setMsg(`判定中… ${shown}件`);
-      }
-    });
-    const resp = await stream.finalMessage();
-    const y = addCost(resp.model || AI.model, resp.usage || {});
-    if (resp.stop_reason === "refusal") { setMsg("この画像は判定できませんでした。撮り直してください。", true); return; }
-    const full = resp.content.filter((b) => b.type === "text").map((b) => b.text).join("");
-    let parsed = null;
-    try { parsed = JSON.parse(full); } catch { /* keep what streamed */ }
-    if (parsed) { lastResults = (parsed.items || []).map(toItem); renderResults(); }
+    const r = await askClaude(data, AI.model, (it) => { lastResults.push(it); renderResults(); setMsg(`判定中… ${lastResults.length}件`); });
+    if (r.refused) { setMsg("この画像は判定できませんでした。撮り直してください。", true); return; }
+    if (r.items) { lastResults = r.items; renderResults(); }
     else if (!lastResults.length) { setMsg("結果を読み取れませんでした。もう一度押してください。", true); return; }
     setMsg(lastResults.length
-      ? `${lastResults.length}件を判定（今回 約${y.toFixed(1)}円）。画面をタップするとカメラに戻ります。`
+      ? `${lastResults.length}件を判定（今回 約${r.y.toFixed(1)}円）。画面をタップするとカメラに戻ります。`
       : "値札が見つかりませんでした。もう少し寄ってください。");
   } catch (e) {
-    let m = "判定に失敗しました。電波を確認してもう一度押してください。";
-    if (e instanceof Anthropic.AuthenticationError) m = "APIキーが正しくありません。「設定」タブで確認してください。";
-    else if (e instanceof Anthropic.PermissionDeniedError) m = "このAPIキーではこのモデルを使えません。設定でモデルを変えてみてください。";
-    else if (e instanceof Anthropic.RateLimitError) m = "短時間に使いすぎました。少し待ってから押してください。";
-    else if (e instanceof Anthropic.BadRequestError) m = "リクエストが拒否されました：" + (e.message || "").slice(0, 120);
-    else if (e instanceof Anthropic.APIConnectionError) m = "通信できませんでした。電波の良い場所でもう一度押してください。";
-    setMsg(m, true);
+    setMsg(errText(e), true);
   } finally {
-    running = false; $("shoot").disabled = false; $("busy").hidden = true;
+    running = false; $("shoot").disabled = false; $("videoBtn").disabled = false; $("busy").hidden = true;
   }
 }
+
+// ---------- video mode: keep scanning the live view, collect tags into one list ----------
+const VIDEO_MAX_MS = 3 * 60e3, VIDEO_GAP_MS = 1500;
+let videoOn = false;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const RANK = { good: 0, warn: 1, bad: 2, none: 3 };
+function tagKey(it) { return norm(it.name).replace(/\s+/g, "") + "|" + it.price_yen; }
+// add a tag unless it is already listed; a later read that found a price-list match replaces an unmatched one
+function addVideoItem(it) {
+  if (!it.name && !it.price_yen) return;
+  const k = tagKey(it);
+  const i = lastResults.findIndex((x) => tagKey(x) === k);
+  if (i >= 0) { if (lastResults[i].row < 0 && it.row >= 0) lastResults[i] = it; else return; }
+  else lastResults.push(it);
+  lastResults.sort((a, b) => {
+    const ea = evaluate(a), eb = evaluate(b);
+    return (RANK[ea.v.cls] ?? 3) - (RANK[eb.v.cls] ?? 3) || (eb.profit ?? -1e9) - (ea.profit ?? -1e9);
+  });
+  renderResults();
+}
+function stopVideo(msg, err) {
+  videoOn = false;
+  $("videoBtn").textContent = "▶ 動画"; $("videoBtn").setAttribute("aria-pressed", "false");
+  $("shoot").disabled = !stream; $("busy").hidden = true;
+  if (msg) setMsg(msg, err);
+}
+async function startVideo() {
+  if (!stream || running || videoOn) return;
+  await refreshIfStale(5 * 60e3);
+  if (!readyToScan()) return;
+  videoOn = true;
+  const until = Date.now() + VIDEO_MAX_MS, spent0 = COST.yen;
+  $("frozen").hidden = true; $("video").hidden = false; frozenImage = null;
+  lastResults = []; renderResults();
+  $("videoBtn").textContent = "■ 停止"; $("videoBtn").setAttribute("aria-pressed", "true"); $("shoot").disabled = true;
+  setMsg("棚に沿ってゆっくり動かしてください。見つかった値札が下にたまります（◎が上）。");
+  while (videoOn) {
+    if (Date.now() > until) { stopVideo(`3分たったので止めました（${lastResults.length}件・約${Math.round(COST.yen - spent0)}円）。続けるときはもう一度押してください。`); break; }
+    if (document.visibilityState !== "visible") { await sleep(500); continue; }
+    const t0 = Date.now();
+    running = true; $("busy").hidden = false; $("busy").textContent = `動画判定中 · ${lastResults.length}件`;
+    try {
+      const r = await askClaude(grab(false), AI.videoModel || "claude-sonnet-5-5", (it) => { if (videoOn) addVideoItem(it); });
+      if (videoOn && r.items) r.items.forEach(addVideoItem);
+      if (videoOn) setMsg(`見つけた値札 ${lastResults.length}件（ここまで 約${Math.round(COST.yen - spent0)}円）。止めるときは「■ 停止」。`);
+    } catch (e) {
+      stopVideo(errText(e), true);
+    } finally {
+      running = false;
+    }
+    const wait = VIDEO_GAP_MS - (Date.now() - t0);
+    if (videoOn && wait > 0) await sleep(wait);
+  }
+  if (!running) $("busy").hidden = true;
+}
+$("videoBtn").onclick = () => { if (videoOn) stopVideo(`止めました（${lastResults.length}件）。`); else startVideo(); };
 
 // ---------- tabs & settings ----------
 const views = { cam: $("view-cam"), list: $("view-list"), set: $("view-set") };
 function show(name) {
+  if (name !== "cam" && videoOn) stopVideo("動画モードを止めました。");
   Object.entries(views).forEach(([k, v]) => { v.hidden = k !== name; $("tab-" + k).setAttribute("aria-selected", String(k === name)); });
   if (name === "list") renderRows();
 }
@@ -624,7 +694,7 @@ Object.keys(views).forEach((k) => ($("tab-" + k).onclick = () => show(k)));
 
 function fillSettings() {
   $("s-rate").value = S.rate; $("s-fee").value = S.fee; $("s-ship").value = S.ship; $("s-min").value = S.min;
-  $("s-key").value = AI.key; $("s-model").value = AI.model; $("s-url").value = META.url || "";
+  $("s-key").value = AI.key; $("s-model").value = AI.model; $("s-vmodel").value = AI.videoModel; $("s-url").value = META.url || "";
 }
 $("setForm").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -635,7 +705,7 @@ $("setForm").addEventListener("submit", (e) => {
 });
 $("keyForm").addEventListener("submit", (e) => {
   e.preventDefault();
-  AI = { key: $("s-key").value.trim(), model: $("s-model").value };
+  AI = { key: $("s-key").value.trim(), model: $("s-model").value, videoModel: $("s-vmodel").value };
   store.set("ai", AI);
   e.submitter && (e.submitter.textContent = "保存しました");
 });
