@@ -278,6 +278,14 @@ $("loadUrl").onclick = async () => {
     $("dataInfo").textContent = `${n}件を取り込みました。`;
   } catch (e) { $("dataInfo").textContent = e.message || "取得できませんでした。"; }
 };
+// quietly re-fetch the price list when the copy on the phone is older than maxAge
+async function refreshIfStale(maxAge) {
+  if (!META.url || Date.now() - (META.at || 0) < maxAge) return;
+  try {
+    const r = await fetch(META.url, { cache: "no-store" });
+    if (r.ok) importCSV(await r.text());
+  } catch (e) { /* keep the old list when offline */ }
+}
 $("csvFile").onchange = async (ev) => {
   const f = ev.target.files && ev.target.files[0]; ev.target.value = "";
   if (!f) return;
@@ -299,7 +307,7 @@ const KANA = [
 function norm(s) {
   let t = String(s || "").normalize("NFKC").toLowerCase();
   KANA.forEach(([k, v]) => { t = t.split(k.toLowerCase()).join(" " + v + " "); });
-  return t.replace(/\bais\b/g, "ai-s").replace(/\bafs\b/g, "af-s").replace(/(\d)\s*mm/g, "$1")
+  return t.replace(/\bais\b/g, "ai-s").replace(/\bafs\b/g, "af-s").replace(/(\d)\s*mm/g, "$1").replace(/(\d)l\b/g, "$1 l")
     .replace(/\b(ef|fd|af-s|af|ai-s|ai)(?=\d)/g, "$1 ")
     .replace(/\bf\s*\/\s*(?=\d)/g, "").replace(/\bf(?=\d+\.\d)/g, "")
     .replace(/[\/,]/g, " ").replace(/\s+/g, " ").trim();
@@ -462,7 +470,8 @@ function buildSystem() {
 - キーワード中の「-語」はその語を含まない商品という意味（例「Canon EF 14 2.8 -II」は II ではない初代）。
 - 相場欄は1行に複数の種類が「 / 」区切りで並ぶことがある（Box=箱付き、Case=ケース付き、マウント名、型式など）。値札から判断できる種類の金額を選ぶ。箱やケースの記載がなければ箱なし・ケースなし。判断できなければ低い方。
 - 相場が「X」の行は仕入れ対象外。usd は 0。
-- 型番・焦点距離・F値・世代が一致するときだけ照合する。一致する行がなければ row は -1、usd は 0。
+- メーカー・焦点距離・F値・世代（II, III など）が一致すれば照合する。値札にだけある付属の表記（L, USM, IS, ED, AF-S, DG, Di など）は、相場表に別の行として区別されていなければ照合の妨げにしない（例: 値札「EF 17-40/4 L USM」→ キーワード「Canon EF 17-40mm 4」に一致）。
+- 一致する行がなければ row は -1、usd は 0。
 - name は値札の商品名を英語表記で短く。variant は選んだ種類名（なければ空文字）。note は照合の根拠や不確かな点を日本語で一言。
 
 ${list}`;
@@ -496,8 +505,26 @@ function addCost(model, u) {
   return y;
 }
 
+// fallback when the AI finds no row: every word of a row's keyword must appear in the tag name
+// (extra words on the tag like L / USM are allowed); "-word" exclusions are honoured; most specific row wins
+function localMatch(name) {
+  const tagWords = norm(name).split(" ");
+  const has = (t) => tagWords.includes(t) || tagWords.some((w) => w.split("-").includes(t));
+  let best = -1, bestLen = 0;
+  DATA.forEach((r, i) => {
+    const key = String(r[1] || "");
+    const excl = (key.match(/\s-(\S+)/g) || []).map((s) => norm(s.trim().slice(1)));
+    const words = norm(key.replace(/\s-\S+/g, "")).split(" ").filter(Boolean);
+    if (!words.some((w) => /^\d/.test(w))) return;
+    if (!words.every(has) || excl.some(has)) return;
+    if (words.length > bestLen) { best = i; bestLen = words.length; }
+  });
+  return best;
+}
+
 async function scan() {
   if (running || !stream) return;
+  await refreshIfStale(5 * 60e3);
   if (!AI.key) { setMsg("「設定」タブでAPIキーを登録してください。", true); return; }
   if (!DATA.length) { setMsg("「設定」タブで相場表を読み込んでください。", true); return; }
   running = true; $("shoot").disabled = true; $("busy").hidden = false;
@@ -530,6 +557,7 @@ async function scan() {
       usd: Number(x.usd) || 0, variant: String(x.variant || ""), note: String(x.note || ""), box: x.box
     }));
     lastResults.forEach((it) => {
+      if (it.row < 0) { const m = localMatch(it.name); if (m >= 0) { it.row = m; it.usd = 0; it.note = "アプリ側で照合（要確認）"; } }
       if (it.row >= 0 && !(it.usd > 0)) {
         const vs = variants(DATA[it.row][2]).filter((v) => !v.ng);
         if (vs.length) { const lo = vs.reduce((a, b) => (b.usd < a.usd ? b : a)); it.usd = lo.usd; it.variant = lo.label; }
@@ -581,8 +609,9 @@ $("resetCost").onclick = () => { COST = { yen: 0, scans: 0 }; store.set("cost", 
 
 fillSettings(); renderCond(); renderDataInfo();
 if (!AI.key || !DATA.length) { show("set"); }
-// refresh the price list from the saved URL once per day
-if (META.url && Date.now() - (META.at || 0) > 864e5) $("loadUrl").click();
+// keep the price list fresh: on open and whenever the app comes back to the front
+refreshIfStale(5 * 60e3);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshIfStale(5 * 60e3); });
 </script>
 </body>
 </html>
