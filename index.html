@@ -45,6 +45,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .vbtn { border: 2px solid var(--accent); background: var(--surface); color: var(--accent); font: inherit; font-weight: 900; font-size: 15px; padding: 12px 14px; border-radius: 12px; cursor: pointer; white-space: nowrap; }
 .vbtn[aria-pressed="true"] { background: var(--bad); border-color: var(--bad); color: #fff; }
 .vbtn:disabled { opacity: .5; }
+.clear { align-self: flex-end; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; padding: 4px 2px; cursor: pointer; }
 .msg { font-size: 13px; color: var(--muted); min-height: 1.5em; }
 .msg.err { color: var(--bad); }
 
@@ -122,6 +123,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
       <button class="vbtn" id="videoBtn" type="button" aria-pressed="false" disabled>▶ 動画</button>
     </div>
     <div class="msg" id="msg"></div>
+    <button class="clear" id="clearList" type="button" hidden>リストを消す</button>
     <div class="cards" id="cards"></div>
   </section>
 
@@ -633,14 +635,14 @@ function readyToScan() {
 }
 
 async function scan() {
-  if (running || videoOn || !stream) return;
+  if (running || videoOn || pending || !stream) return;
   await refreshIfStale(5 * 60e3);
   if (!readyToScan()) return;
   running = true; $("shoot").disabled = true; $("videoBtn").disabled = true; $("busy").hidden = false; $("busy").textContent = "判定中…";
   const data = grab(true);
   $("frozen").hidden = false; $("video").hidden = true;
   setMsg("判定中…");
-  lastResults = []; renderResults();
+  lastResults = []; listFromVideo = false; renderResults(); updateBusy();
   try {
     const r = await askClaude(data, AI.model, (it) => { lastResults.push(it); renderResults(); setMsg(`判定中… ${lastResults.length}件`); });
     if (r.refused) { setMsg("この画像は判定できませんでした。撮り直してください。", true); return; }
@@ -652,19 +654,20 @@ async function scan() {
   } catch (e) {
     setMsg(errText(e), true);
   } finally {
-    running = false; $("shoot").disabled = false; $("videoBtn").disabled = false; $("busy").hidden = true;
+    running = false; $("videoBtn").disabled = false; updateBusy();
   }
 }
 
 // ---------- video mode: keep scanning the live view, collect tags into one list ----------
+// Stopping only stops new frames: reads already sent keep arriving, and the next video can start at once.
 const VIDEO_MAX_MS = 3 * 60e3, VIDEO_GAP_MS = 1500;
-let videoOn = false;
+let videoOn = false, videoRun = 0, pending = 0, listFromVideo = false, videoErr = false;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RANK = { good: 0, warn: 1, bad: 2, none: 3 };
 function tagKey(it) { return norm(it.name).replace(/\s+/g, "") + "|" + it.price_yen; }
 // add a tag unless it is already listed; a later read that found a price-list match replaces an unmatched one
 function addVideoItem(it) {
-  if (!it.name && !it.price_yen) return;
+  if (!listFromVideo || (!it.name && !it.price_yen)) return;
   const k = tagKey(it);
   const i = lastResults.findIndex((x) => tagKey(x) === k);
   if (i >= 0) { if (lastResults[i].row < 0 && it.row >= 0) lastResults[i] = it; else return; }
@@ -673,44 +676,63 @@ function addVideoItem(it) {
     const ea = evaluate(a), eb = evaluate(b);
     return (RANK[ea.v.cls] ?? 3) - (RANK[eb.v.cls] ?? 3) || (eb.profit ?? -1e9) - (ea.profit ?? -1e9);
   });
-  renderResults();
+  renderResults(); updateBusy();
+}
+function updateBusy() {
+  $("clearList").hidden = !(listFromVideo && lastResults.length) || videoOn || pending > 0;
+  if (running) return;
+  $("shoot").disabled = !stream || videoOn || pending > 0;
+  if (videoOn) { $("busy").hidden = false; $("busy").textContent = `動画判定中 · ${lastResults.length}件`; }
+  else if (pending) { $("busy").hidden = false; $("busy").textContent = `残りを判定中 · ${lastResults.length}件`; }
+  else $("busy").hidden = true;
 }
 function stopVideo(msg, err) {
   videoOn = false;
   $("videoBtn").textContent = "▶ 動画"; $("videoBtn").setAttribute("aria-pressed", "false");
-  $("shoot").disabled = !stream; $("busy").hidden = true;
-  if (msg) setMsg(msg, err);
+  updateBusy();
+  if (msg) setMsg(msg + (pending && !err ? " 判定中の分は届きしだい追加します。続けて「▶ 動画」も押せます。" : ""), err);
+}
+// one frame of video; returns an error or null. Results are added even after the video is stopped.
+async function videoShot(model) {
+  pending++; updateBusy();
+  try {
+    const r = await askClaude(grab(false), model, addVideoItem);
+    if (r.items) r.items.forEach(addVideoItem);
+    return null;
+  } catch (e) {
+    return e;
+  } finally {
+    pending--; updateBusy();
+    if (!videoOn && !pending && !videoErr && listFromVideo) setMsg(`判定おわり：値札 ${lastResults.length}件（◎が上）。「▶ 動画」で続きを追加できます。`);
+  }
 }
 async function startVideo() {
   if (!stream || running || videoOn) return;
-  await refreshIfStale(5 * 60e3);
+  if (!pending) await refreshIfStale(5 * 60e3); // don't swap the price list under reads still in flight
   if (!readyToScan()) return;
-  videoOn = true;
-  const until = Date.now() + VIDEO_MAX_MS, spent0 = COST.yen;
+  videoOn = true; videoErr = false;
+  const run = ++videoRun, until = Date.now() + VIDEO_MAX_MS, spent0 = COST.yen;
   $("frozen").hidden = true; $("video").hidden = false; frozenImage = null;
-  lastResults = []; renderResults();
-  $("videoBtn").textContent = "■ 停止"; $("videoBtn").setAttribute("aria-pressed", "true"); $("shoot").disabled = true;
-  setMsg("棚に沿ってゆっくり動かしてください。見つかった値札が下にたまります（◎が上）。");
-  while (videoOn) {
+  if (!listFromVideo) { lastResults = []; listFromVideo = true; renderResults(); }
+  $("videoBtn").textContent = "■ 停止"; $("videoBtn").setAttribute("aria-pressed", "true");
+  updateBusy();
+  setMsg(lastResults.length
+    ? `前の続きに追加します（いま${lastResults.length}件）。棚に沿ってゆっくり動かしてください。`
+    : "棚に沿ってゆっくり動かしてください。見つかった値札が下にたまります（◎が上）。");
+  const live = () => videoOn && run === videoRun;
+  while (live()) {
     if (Date.now() > until) { stopVideo(`3分たったので止めました（${lastResults.length}件・約${Math.round(COST.yen - spent0)}円）。続けるときはもう一度押してください。`); break; }
     if (document.visibilityState !== "visible") { await sleep(500); continue; }
     const t0 = Date.now();
-    running = true; $("busy").hidden = false; $("busy").textContent = `動画判定中 · ${lastResults.length}件`;
-    try {
-      const r = await askClaude(grab(false), AI.videoModel || "claude-sonnet-5-5", (it) => { if (videoOn) addVideoItem(it); });
-      if (videoOn && r.items) r.items.forEach(addVideoItem);
-      if (videoOn) setMsg(`見つけた値札 ${lastResults.length}件（ここまで 約${Math.round(COST.yen - spent0)}円）。止めるときは「■ 停止」。`);
-    } catch (e) {
-      stopVideo(errText(e), true);
-    } finally {
-      running = false;
-    }
+    const err = await videoShot(AI.videoModel || "claude-sonnet-5-5");
+    if (err) { if (live()) { videoErr = true; stopVideo(errText(err), true); } break; }
+    if (live()) setMsg(`見つけた値札 ${lastResults.length}件（ここまで 約${Math.round(COST.yen - spent0)}円）。止めるときは「■ 停止」。`);
     const wait = VIDEO_GAP_MS - (Date.now() - t0);
-    if (videoOn && wait > 0) await sleep(wait);
+    if (live() && wait > 0) await sleep(wait);
   }
-  if (!running) $("busy").hidden = true;
 }
 $("videoBtn").onclick = () => { if (videoOn) stopVideo(`止めました（${lastResults.length}件）。`); else startVideo(); };
+$("clearList").onclick = () => { lastResults = []; listFromVideo = false; renderResults(); updateBusy(); setMsg("リストを消しました。"); };
 
 // ---------- tabs & settings ----------
 const views = { cam: $("view-cam"), list: $("view-list"), set: $("view-set") };
