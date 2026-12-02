@@ -441,6 +441,7 @@ function drawOverlay() {
   const W = cv.width, H = cv.height, fs = Math.max(16, Math.round(W / 28));
   const colors = { good: "#2f9bff", warn: "#f0b14d", bad: "#ff4b3e", none: "#9aa7b4" };
   lastResults.forEach((it, i) => {
+    if (it.frame && it.frame !== frozenImage) return; // only boxes found in this photo
     const b = Array.isArray(it.box) && it.box.length === 4 ? it.box : null;
     if (!b || b.some((n) => typeof n !== "number")) return;
     const [x0, y0, x1, y1] = b.map((n, k) => Math.max(0, Math.min(1, n)) * (k % 2 ? H : W));
@@ -642,12 +643,18 @@ async function scan() {
   const data = grab(true);
   $("frozen").hidden = false; $("video").hidden = true;
   setMsg("判定中…");
-  lastResults = []; listFromVideo = false; renderResults(); updateBusy();
+  // after a video, a photo adds to the video list instead of replacing it
+  const keep = listFromVideo && lastResults.length > 0, before = lastResults.length, frame = frozenImage;
+  if (keep) { lastResults.forEach((x) => { if (!x.frame) x.frame = true; }); renderResults(); }
+  else { lastResults = []; listFromVideo = false; renderResults(); }
+  updateBusy();
   try {
-    const r = await askClaude(data, AI.model, (it) => { lastResults.push(it); renderResults(); setMsg(`判定中… ${lastResults.length}件`); });
+    const add = (it) => { it.frame = frame; if (keep) addVideoItem(it); else { lastResults.push(it); renderResults(); } };
+    const r = await askClaude(data, AI.model, (it) => { add(it); setMsg(`判定中… ${lastResults.length}件`); });
     if (r.refused) { setMsg("この画像は判定できませんでした。撮り直してください。", true); return; }
-    if (r.items) { lastResults = r.items; renderResults(); }
+    if (r.items) { if (keep) r.items.forEach(add); else { r.items.forEach((it) => (it.frame = frame)); lastResults = r.items; renderResults(); } }
     else if (!lastResults.length) { setMsg("結果を読み取れませんでした。もう一度押してください。", true); return; }
+    if (keep) { setMsg(`動画のリストに ${lastResults.length - before}件 追加しました（全部で ${lastResults.length}件）。画面をタップするとカメラに戻ります。`); return; }
     setMsg(lastResults.length
       ? `${lastResults.length}件を判定（今回 約${r.y.toFixed(1)}円）。画面をタップするとカメラに戻ります。`
       : "値札が見つかりませんでした。もう少し寄ってください。");
@@ -670,7 +677,11 @@ function addVideoItem(it) {
   if (!listFromVideo || (!it.name && !it.price_yen)) return;
   const k = tagKey(it);
   const i = lastResults.findIndex((x) => tagKey(x) === k);
-  if (i >= 0) { if (lastResults[i].row < 0 && it.row >= 0) lastResults[i] = it; else return; }
+  if (i >= 0) {
+    if (lastResults[i].row < 0 && it.row >= 0) lastResults[i] = it;
+    else if (it.frame) { lastResults[i].frame = it.frame; lastResults[i].box = it.box; renderResults(); return; } // already listed: still box it on this photo
+    else return;
+  }
   else lastResults.push(it);
   lastResults.sort((a, b) => {
     const ea = evaluate(a), eb = evaluate(b);
